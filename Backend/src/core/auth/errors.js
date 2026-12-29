@@ -31,3 +31,10 @@ export class NotFoundError extends Error {
     }
 }
 
+export class SmsDeliveryError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'SmsDeliveryError';
+        this.statusCode = 502;
+    }
+}
