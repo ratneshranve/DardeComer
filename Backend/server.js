@@ -8,6 +8,7 @@ import { initSocket } from './src/config/socket.js';
 import { initializeQueues, closeBullMQConnection } from './src/queues/index.js';
 import { expireExpiredOffers } from './src/modules/food/admin/services/admin.service.js';
 import { syncExpiredFssaiNotifications } from './src/modules/food/restaurant/services/fssaiExpiry.service.js';
+import { autoCancelUnansweredOrders } from './src/modules/food/orders/services/order-auto-cancel.service.js';
 import { autoOfflineRestaurants } from './src/modules/food/restaurant/services/statusAutomation.service.js';
 
 import { logger } from './src/utils/logger.js';
@@ -18,6 +19,7 @@ let server = null;
 let expireOffersInterval = null;
 let fssaiExpiryInterval = null;
 let autoOfflineInterval = null;
+let autoCancelInterval = null;
 
 const gracefulShutdown = async (signal) => {
     logger.info(`${signal} received, starting graceful shutdown`);
@@ -33,6 +35,7 @@ const gracefulShutdown = async (signal) => {
             if (expireOffersInterval) clearInterval(expireOffersInterval);
             if (fssaiExpiryInterval) clearInterval(fssaiExpiryInterval);
             if (autoOfflineInterval) clearInterval(autoOfflineInterval);
+            if (autoCancelInterval) clearInterval(autoCancelInterval);
             logger.info('Graceful shutdown complete');
             process.exit(0);
         } catch (err) {
@@ -119,6 +122,16 @@ const startServer = async () => {
         };
         runAutoOffline();
         autoOfflineInterval = setInterval(runAutoOffline, 60 * 1000);
+
+        const runAutoCancel = async () => {
+            try {
+                await autoCancelUnansweredOrders();
+            } catch (err) {
+                logger.error(`Auto-cancel orders error: ${err.message}`);
+            }
+        };
+        runAutoCancel();
+        autoCancelInterval = setInterval(runAutoCancel, 10 * 1000);
 
         process.on('SIGINT', () => gracefulShutdown('SIGINT'));
         process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

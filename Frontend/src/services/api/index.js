@@ -864,6 +864,14 @@ export const adminAPI = {
       contextModule: "admin",
     }),
 
+  /** Order Settings (admin) - auto-cancel of unanswered orders */
+  getOrderSettings: () =>
+    apiClient.get("/food/admin/order-settings", { contextModule: "admin" }),
+  updateOrderSettings: (body) =>
+    apiClient.put("/food/admin/order-settings", body ?? {}, {
+      contextModule: "admin",
+    }),
+
   /** Referral Settings (admin) */
   getReferralSettings: () =>
     apiClient.get("/food/admin/referral-settings", { contextModule: "admin" }),

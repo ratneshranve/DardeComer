@@ -92,6 +92,12 @@ export const adminSidebarMenu = [
         path: "/admin/food/order-detect-delivery",
         icon: "Truck",
       },
+      {
+        type: "link",
+        label: "Order Settings",
+        path: "/admin/food/order-settings",
+        icon: "Clock",
+      },
     ],
   },
   {

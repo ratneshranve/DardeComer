@@ -4,6 +4,7 @@ import { FoodOrder } from '../../../modules/food/orders/models/order.model.js';
 import * as foodTransactionService from '../../../modules/food/orders/services/foodTransaction.service.js';
 import { config } from '../../../config/env.js';
 import { logger } from '../../../utils/logger.js';
+import { setAcceptDeadline } from '../../../modules/food/orders/services/order-auto-cancel.service.js';
 import * as orderHelpers from '../../../modules/food/orders/services/order.helpers.js';
 
 /**
@@ -44,7 +45,8 @@ export const handleRazorpayWebhook = async (req, res) => {
             const order = await FoodOrder.findOneAndUpdate(
                 { 
                     "payment.razorpay.orderId": rzOrderId, 
-                    "payment.status": { $ne: 'paid' } 
+                    // A late webhook must not reopen an order that was cancelled and refunded
+                    "payment.status": { $nin: ['paid', 'refunded'] } 
                 },
                 { 
                     $set: { 
@@ -57,6 +59,12 @@ export const handleRazorpayWebhook = async (req, res) => {
             );
 
             if (order) {
+                await setAcceptDeadline(order);
+                await FoodOrder.updateOne(
+                    { _id: order._id, orderStatus: 'created' },
+                    { $set: { acceptBy: order.acceptBy } }
+                );
+
                 // ✅ UPDATED: Wrapped in try-catch to prevent secondary failures from breaking the webhook response
                 try {
                     await foodTransactionService.updateTransactionStatus(order._id, 'captured', {

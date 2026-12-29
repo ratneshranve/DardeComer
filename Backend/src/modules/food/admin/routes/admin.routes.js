@@ -4,6 +4,7 @@ import * as adminController from '../controllers/admin.controller.js';
 import * as foodApprovalController from '../controllers/foodApproval.controller.js';
 import * as addonsApprovalController from '../controllers/addonsApproval.controller.js';
 import * as businessSettingsController from '../controllers/businessSettings.controller.js';
+import * as orderSettingsController from '../controllers/orderSettings.controller.js';
 import * as supportSettingsController from '../controllers/supportSettings.controller.js';
 import * as feedbackExperienceController from '../controllers/feedbackExperience.controller.js';
 import * as notificationBroadcastController from '../controllers/notificationBroadcast.controller.js';
@@ -155,6 +156,10 @@ router.put('/fee-settings', adminController.createOrUpdateFeeSettings);
 // ----- Referral Settings -----
 router.get('/referral-settings', adminController.getReferralSettings);
 router.put('/referral-settings', adminController.createOrUpdateReferralSettings);
+
+// ----- Order Settings (auto-cancel) -----
+router.get('/order-settings', orderSettingsController.getOrderSettings);
+router.put('/order-settings', orderSettingsController.updateOrderSettings);
 
 // ----- Business Settings -----
 router.get('/business-settings/public', businessSettingsController.getBusinessSettings); // Public endpoint

@@ -75,10 +75,11 @@ const triggerWebViewNativeNotification = async (orderData = {}) => {
   return false;
 }
 
-const isUserCancelledOrderUpdate = (data = {}) => {
+// Cancelled by the customer, or automatically because nobody responded in time
+const isExternallyCancelledOrderUpdate = (data = {}) => {
   const status = String(data?.orderStatus || data?.status || "").toLowerCase();
   const cancelledBy = String(data?.cancelledBy || "").toLowerCase();
-  return status === "cancelled_by_user" || cancelledBy === "user";
+  return status === "cancelled_by_user" || cancelledBy === "user" || cancelledBy === "system";
 };
 
 
@@ -671,7 +672,7 @@ export const useRestaurantNotifications = () => {
     socketRef.current.on('order_status_update', (data) => {
       debugLog('?? Order status update:', data);
 
-      if (isUserCancelledOrderUpdate(data)) {
+      if (isExternallyCancelledOrderUpdate(data)) {
         const cancelledOrderId =
           data?.orderMongoId || data?.orderId || data?._id || data?.id || null;
 

@@ -34,6 +34,7 @@ import { calculateOrderPricing } from './order-pricing.service.js';
 import * as dispatchService from './order-dispatch.service.js';
 import * as deliveryService from './order-delivery.service.js';
 import * as paymentService from './order-payment.service.js';
+import { setAcceptDeadline } from './order-auto-cancel.service.js';
 import {
   enqueueOrderEvent,
   haversineKm,
@@ -51,6 +52,24 @@ import {
   notifyRestaurantNewOrder,
   isStatusAdvance,
 } from './order.helpers.js';
+
+/**
+ * Saves a status change only if the order is still in the status we read.
+ * Stops accept, reject, cancel and auto-cancel from overwriting each other (or refunding twice).
+ */
+async function saveStatusTransition(order, from) {
+  order.$where = { orderStatus: from };
+  try {
+    await order.save();
+  } catch (err) {
+    if (err?.name === 'DocumentNotFoundError' || err?.name === 'VersionError') {
+      throw new ValidationError('This order was just updated. Please refresh and try again.');
+    }
+    throw err;
+  } finally {
+    order.$where = undefined;
+  }
+}
 
 function normalizeDeliveryType(value) {
   const raw = String(value || '').trim().toLowerCase();
@@ -409,6 +428,7 @@ export async function createOrder(userId, dto) {
     }
   }
 
+  if (order.orderStatus === "created") await setAcceptDeadline(order);
   await order.save();
 
   if (isWallet) {
@@ -497,7 +517,8 @@ export async function verifyPayment(userId, dto) {
     userId: new mongoose.Types.ObjectId(userId),
   });
   if (!order) throw new NotFoundError("Order not found");
-  if (order.payment.status === "paid")
+  // Already handled (e.g. by the webhook), possibly even cancelled since: never reopen it.
+  if (order.payment.status === "paid" || order.orderStatus !== "payment_pending")
     return { order: normalizeOrderForClient(order), payment: order.payment };
 
   const valid = verifyPaymentSignature(
@@ -518,6 +539,7 @@ export async function verifyPayment(userId, dto) {
     to: "created",
     note: "Payment verified",
   });
+  await setAcceptDeadline(order);
   await order.save();
 
   await foodTransactionService.updateTransactionStatus(order._id, 'captured', {
@@ -589,6 +611,7 @@ export async function syncPendingOrdersPayment(userId) {
             note: "Payment auto-recovered via status sync (App crash fallback)",
           });
           
+          await setAcceptDeadline(order);
           await order.save();
 
           // Sync with transaction ledger
@@ -853,6 +876,8 @@ export async function cancelOrder(orderId, userId, reason, refundTo) {
     to: "cancelled_by_user",
     note: reason || "",
   });
+  // Claim the cancellation before any money moves
+  await saveStatusTransition(order, from);
 
   const paymentMethod = String(order.payment?.method || "cash").toLowerCase();
   const paymentStatus = String(order.payment?.status || "cod_pending").toLowerCase();
@@ -1173,6 +1198,9 @@ export async function updateOrderStatusRestaurant(
   const isTakeAwayOrder = normalizeDeliveryType(order?.deliveryType) === 'Take Away';
 
   const from = order.orderStatus;
+  if (String(from).startsWith('cancelled')) {
+      throw new ValidationError('This order has already been cancelled.');
+  }
   if (!isStatusAdvance(from, orderStatus)) {
       throw new ValidationError(`Current order status '${from}' is further ahead than '${orderStatus}'. Order cannot be moved backwards.`);
   }
@@ -1236,7 +1264,7 @@ export async function updateOrderStatusRestaurant(
     });
   }
 
-  await order.save();
+  await saveStatusTransition(order, from);
 
   // Custom messages / titles for status updates
   let title = `Order ${order._id.toString()} updated`;
@@ -1784,7 +1812,7 @@ export async function updateOrderStatusAdmin(orderId, orderStatus, adminId, opti
     });
   }
 
-  await order.save();
+  await saveStatusTransition(order, from);
 
   // Handle Automated Refunds if cancelled
   if (

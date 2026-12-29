@@ -1052,7 +1052,9 @@ export default function OrdersMain() {
   const [popupOrder, setPopupOrder] = useState(null); // Store order for popup (from Socket.IO or API)
   const [isMuted, setIsMuted] = useState(false);
   const [prepTime, setPrepTime] = useState(11);
-  const [countdown, setCountdown] = useState(240); // 4 minutes in seconds
+  // Seconds left to respond (null = no time limit). The server cancels the order; this is display only.
+  const [countdown, setCountdown] = useState(null);
+  const [countdownTotal, setCountdownTotal] = useState(1);
   const [isDetailsExpanded, setIsDetailsExpanded] = useState(true);
   const [showRejectPopup, setShowRejectPopup] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -1280,14 +1282,15 @@ export default function OrdersMain() {
     };
   }, []);
 
-  const calculateRemainingCountdown = (order) => {
-    const timestamp = order?.createdAt || order?.updatedAt || order?.timestamp;
-    if (!timestamp) return 240;
-    const createdTime = new Date(timestamp).getTime();
-    if (isNaN(createdTime)) return 240;
-    const now = Date.now();
-    const elapsedSeconds = Math.floor((now - createdTime) / 1000);
-    return Math.max(0, 240 - elapsedSeconds);
+  const startCountdown = (order) => {
+    const deadline = order?.acceptBy ? new Date(order.acceptBy).getTime() : NaN;
+    if (Number.isNaN(deadline)) {
+      setCountdown(null);
+      return;
+    }
+    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    setCountdownTotal(Math.max(1, remaining));
+    setCountdown(remaining);
   };
 
   // Show new order popup when real order notification arrives from Socket.IO
@@ -1313,7 +1316,7 @@ export default function OrdersMain() {
         markOrderAsShown(newOrder);
         setPopupOrder(newOrder);
         setShowNewOrderPopup(true);
-        setCountdown(calculateRemainingCountdown(newOrder));
+        startCountdown(newOrder);
         requestOrdersRefresh();
       }
     }
@@ -1325,9 +1328,11 @@ export default function OrdersMain() {
       const status = String(data?.orderStatus || data?.status || "").toLowerCase();
       const cancelledBy = String(data?.cancelledBy || "").toLowerCase();
 
-      const isCancelledByUser =
-        status === "cancelled_by_user" || cancelledBy === "user";
-      if (!isCancelledByUser) return;
+      const isCancelledExternally =
+        status === "cancelled_by_user" ||
+        cancelledBy === "user" ||
+        cancelledBy === "system";
+      if (!isCancelledExternally) return;
 
       const cancelledOrderId = String(
         data?.orderMongoId || data?.orderId || data?._id || data?.id || "",
@@ -1348,10 +1353,10 @@ export default function OrdersMain() {
         setShowNewOrderPopup(false);
         setPopupOrder(null);
         clearNewOrder();
-        setCountdown(240);
+        setCountdown(null);
       }
 
-      toast.info(data?.message || "Customer cancelled the order.");
+      toast.info(data?.message || "The order was cancelled.");
       requestOrdersRefresh();
     };
 
@@ -1474,6 +1479,7 @@ export default function OrdersMain() {
               status: orderToPopup.status,
               createdAt: orderToPopup.createdAt,
               scheduledAt: orderToPopup.scheduledAt,
+              acceptBy: orderToPopup.acceptBy,
               estimatedDeliveryTime: orderToPopup.estimatedDeliveryTime || 30,
               note: orderToPopup.note || "",
               sendCutlery: orderToPopup.sendCutlery,
@@ -1488,7 +1494,7 @@ export default function OrdersMain() {
             markOrderAsShown({ orderId, _id: orderToPopup._id });
             setPopupOrder(orderForPopup);
             setShowNewOrderPopup(true);
-            setCountdown(calculateRemainingCountdown(orderToPopup));
+            startCountdown(orderToPopup);
           }
         }
       } catch (error) {
@@ -1541,16 +1547,17 @@ export default function OrdersMain() {
 
   // Countdown timer
   useEffect(() => {
-    if (showNewOrderPopup) {
-      if (countdown > 0) {
-        const timer = setInterval(() => {
-          setCountdown((prev) => prev - 1);
-        }, 1000);
-        return () => clearInterval(timer);
-      } else {
-        handleAutoReject();
-      }
+    if (!showNewOrderPopup || countdown === null) return;
+    if (countdown > 0) {
+      const timer = setTimeout(() => {
+        setCountdown((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+      }, 1000);
+      return () => clearTimeout(timer);
     }
+    // Time is up: the server cancels the order. Normally a socket event closes the popup;
+    // keep checking in case that event was missed.
+    const checker = setInterval(closePopupIfOrderHandled, 5000);
+    return () => clearInterval(checker);
   }, [showNewOrderPopup, countdown]);
 
   useEffect(() => {
@@ -1658,24 +1665,26 @@ export default function OrdersMain() {
     setAcceptSwipeProgress(0);
   };
 
-  const handleAutoReject = async () => {
-    const orderToReject = popupOrder || newOrder;
-    if (orderToReject?.orderMongoId || orderToReject?.orderId) {
-      const orderId = orderToReject.orderMongoId || orderToReject.orderId;
-      try {
-        await restaurantAPI.rejectOrder(orderId, "No response from restaurant");
-        debugLog("? Order auto-rejected due to timeout:", orderId);
-        requestOrdersRefresh();
-      } catch (error) {
-        debugError("? Error auto-rejecting order:", orderId);
-      }
+  const closePopupIfOrderHandled = async () => {
+    const activeOrder = popupOrder || newOrder;
+    const orderId =
+      activeOrder?.orderMongoId || activeOrder?._id || activeOrder?.orderId;
+    if (!orderId) return;
+    try {
+      const response = await restaurantAPI.getOrderById(orderId);
+      const order = response?.data?.data?.order || response?.data?.data;
+      if (!order?.orderStatus || order.orderStatus === "created") return;
+    } catch (error) {
+      debugError("Error checking order status:", error);
+      return;
     }
+    requestOrdersRefresh();
 
     stopRestaurantAlertSound();
     setShowNewOrderPopup(false);
     setPopupOrder(null);
     clearNewOrder();
-    setCountdown(240);
+    setCountdown(null);
     setPrepTime(11);
   };
 
@@ -1696,7 +1705,7 @@ export default function OrdersMain() {
     setShowNewOrderPopup(false);
     setPopupOrder(null);
     clearNewOrder();
-    setCountdown(240);
+    setCountdown(null);
     
     // Store prepTime for API call before resetting it
     const currentPrepTime = prepTime;
@@ -1768,7 +1777,7 @@ export default function OrdersMain() {
     setPopupOrder(null);
     clearNewOrder();
     setRejectReason("");
-    setCountdown(240);
+    setCountdown(null);
     setPrepTime(11);
   };
 
@@ -1779,7 +1788,7 @@ export default function OrdersMain() {
     setPopupOrder(null);
     clearNewOrder();
     setRejectReason("");
-    setCountdown(240);
+    setCountdown(null);
   };
 
   // Handle cancel order (for preparing orders)
@@ -2513,14 +2522,18 @@ export default function OrdersMain() {
                       <motion.div
                         className="absolute inset-y-0 left-0 bg-blue-600"
                         initial={{ width: "100%" }}
-                        animate={{ width: `${(countdown / 240) * 100}%` }}
+                        animate={{
+                          width: `${countdown === null ? 100 : Math.min(100, (countdown / countdownTotal) * 100)}%`,
+                        }}
                         transition={{ duration: 1, ease: "linear" }}
                       />
                       <div className="absolute inset-0 flex items-center justify-center px-16">
                         <span className="relative z-10 text-sm font-semibold text-white text-center">
                           {isAcceptingOrder
                             ? "Accepting order..."
-                            : `Slide to accept (${formatTime(countdown)})`}
+                            : countdown === null
+                              ? "Slide to accept"
+                              : `Slide to accept (${formatTime(countdown)})`}
                         </span>
                       </div>
                       <motion.button
